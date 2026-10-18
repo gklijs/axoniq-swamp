@@ -1,0 +1,8 @@
+{
+  "tasks": {
+    "test": "deno test --allow-all extensions/",
+    "test:integration": "./integration/run.sh",
+    "fmt": "swamp extension fmt manifest.yaml",
+    "fmt:check": "swamp extension fmt manifest.yaml --check"
+  }
+}
