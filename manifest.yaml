@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@gklijs/axoniq"
+version: "2026.10.18.1"
+description: "Operate Axon Server (cluster/context/node status, processor pause/start, segment split/merge/move), dispatch commands and queries, publish events, read aggregate events/snapshots through the integration API, and query Axoniq Platform."
+repository: "https://github.com/gklijs/axoniq-swamp"
+license: MIT
+models:
+  - axon_server.ts
+  - http_bridge.ts
+  - console.ts
+workflows:
+  - reset_processor.yaml
+reports:
+  - cluster_health.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms: []
+labels:
+  - axon
+  - axoniq
+  - event-sourcing
+  - cqrs
+releaseNotes: "Initial release: Axon Server node/cluster/context status, processor pause/start, segment split/merge/move, integration-API commands/queries/events/aggregate reads, Axoniq Platform queries, reset workflow with a manual token-reset gate, cluster health report, unit tests and a Docker integration suite."

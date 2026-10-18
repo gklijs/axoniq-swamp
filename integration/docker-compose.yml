@@ -1,0 +1,29 @@
+name: axoniq-swamp-integration
+
+services:
+  axonserver:
+    image: axoniq/axonserver:2026.1.6
+    container_name: axoniq-swamp-axonserver
+    environment:
+      AXONIQ_AXONSERVER_NAME: axonserver
+      AXONIQ_AXONSERVER_HOSTNAME: localhost
+      AXONIQ_AXONSERVER_STANDALONE: "true"
+      JAVA_TOOL_OPTIONS: -Xmx512m
+    ports:
+      - "${AXON_HTTP_PORT:-18024}:8024"
+      - "${AXON_GRPC_PORT:-18124}:8124"
+    tmpfs:
+      - /axonserver/data
+      - /axonserver/events
+      - /axonserver/log
+    healthcheck:
+      test: [
+        "CMD",
+        "bash",
+        "-c",
+        "exec 3<>/dev/tcp/127.0.0.1/8024 && printf 'GET /v1/public/me HTTP/1.0\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == HTTP/1.* ]]",
+      ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
