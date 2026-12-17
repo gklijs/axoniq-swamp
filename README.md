@@ -147,6 +147,9 @@ swamp workflow approve @gklijs/reset-processor await-token-reset --resume
   interactive Swamp App (`swamp serve`) displaying cluster health, contexts and
   head tokens, streaming processor segment heatmaps with one-click pause, start,
   split, merge, and load-balance controls, dead letters, and recent activity.
+  Read views and **Run Health Check** work with any behavior name; direct
+  method actions target behaviors named `axon` / `axon-server` and
+  `axon-console`.
 
 ```bash
 swamp report get @gklijs/axoniq/cluster-health --behavior axon

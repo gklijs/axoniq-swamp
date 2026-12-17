@@ -10,7 +10,8 @@ capabilities:
 run:
   - "@gklijs/cluster-health-check"
 methods:
-  - type: "@gklijs/axoniq/axon-server"
+  - behavior: axon
+    type: "@gklijs/axoniq/axon-server"
     methods:
       - list_processors
       - pause_processor
@@ -18,6 +19,16 @@ methods:
       - split_segment
       - merge_segment
       - load_balance_processor
-  - type: "@gklijs/axoniq/console"
+  - behavior: axon-server
+    type: "@gklijs/axoniq/axon-server"
+    methods:
+      - list_processors
+      - pause_processor
+      - start_processor
+      - split_segment
+      - merge_segment
+      - load_balance_processor
+  - behavior: axon-console
+    type: "@gklijs/axoniq/console"
     methods:
       - dead_letters

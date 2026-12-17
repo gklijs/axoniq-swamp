@@ -76,6 +76,9 @@ function MetricCard({
   );
 }
 
+const METHOD_ENABLED_AXON_NAMES = new Set(["axon", "axon-server"]);
+const METHOD_ENABLED_CONSOLE_NAMES = new Set(["axon-console"]);
+
 export function App() {
   const { app, connected } = useSwamp();
   const [selectedAxon, setSelectedAxon] = useState<string>("");
@@ -186,7 +189,12 @@ export function App() {
     [axonDataReq.data, consoleDataReq.data],
   );
 
-  const writesDisabled = app.local || !selectedAxon || busyAction !== null;
+  const healthDisabled = app.local || !selectedAxon || busyAction !== null;
+  const axonMethodsAllowed = METHOD_ENABLED_AXON_NAMES.has(selectedAxon);
+  const consoleMethodsAllowed = METHOD_ENABLED_CONSOLE_NAMES.has(
+    selectedConsole,
+  );
+  const writesDisabled = healthDisabled || !axonMethodsAllowed;
 
   async function runHealthCheck() {
     if (!selectedAxon) return;
@@ -320,7 +328,7 @@ export function App() {
           )}
           <Button
             size="sm"
-            disabled={writesDisabled || healthRun.following}
+            disabled={healthDisabled || healthRun.following}
             onClick={runHealthCheck}
           >
             {healthRun.following ? "Refreshing…" : "Run Health Check"}
@@ -337,6 +345,17 @@ export function App() {
           <AlertDescription>
             Method and workflow actions require <code>swamp serve</code>. Stored
             snapshots are still visible below.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {!app.local && selectedAxon && !axonMethodsAllowed && (
+        <Alert>
+          <AlertTitle>Direct processor actions limited to default names</AlertTitle>
+          <AlertDescription>
+            Read views and <strong>Run Health Check</strong> work for{" "}
+            <code>{selectedAxon}</code>. Direct processor controls require a
+            behavior named <code>axon</code> or <code>axon-server</code>.
           </AlertDescription>
         </Alert>
       )}
@@ -672,7 +691,8 @@ export function App() {
             <Button
               size="sm"
               variant="secondary"
-              disabled={app.local || !selectedConsole || busyAction !== null}
+              disabled={app.local || !selectedConsole ||
+                !consoleMethodsAllowed || busyAction !== null}
               onClick={refreshDeadLetters}
             >
               Refresh Dead Letters
