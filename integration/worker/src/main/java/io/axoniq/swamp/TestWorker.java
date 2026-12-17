@@ -189,6 +189,18 @@ public final class TestWorker {
         AxonServerConnection conn1 = factory1.connect(context);
         AxonServerConnection conn2 = factory2.connect(context);
 
+        // Wait until both connections are ready before registering handlers,
+        // because Axon Server's HTTP endpoint can report healthy before Raft
+        // finishes creating the default context.
+        long deadline = System.currentTimeMillis() + 60_000;
+        while ((!conn1.isReady() || !conn2.isReady()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(200);
+        }
+        if (!conn1.isReady() || !conn2.isReady()) {
+            throw new IllegalStateException(
+                    "Timed out waiting for Axon Server connections to become ready");
+        }
+
         registerProcessor(conn1, inst1, state);
         registerProcessor(conn2, inst2, state);
 
@@ -224,11 +236,6 @@ public final class TestWorker {
             reply.sendLast(resp);
         }, queryDefs);
 
-        // Wait until both connections are ready and handler registrations are ACKed.
-        long deadline = System.currentTimeMillis() + 30_000;
-        while ((!conn1.isReady() || !conn2.isReady()) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(200);
-        }
         cmdReg.awaitAck(15, TimeUnit.SECONDS);
         qryReg.awaitAck(15, TimeUnit.SECONDS);
 

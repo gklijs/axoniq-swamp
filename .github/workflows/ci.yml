@@ -10,7 +10,7 @@ jobs:
     name: Unit tests & checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
@@ -23,22 +23,26 @@ jobs:
     name: Swamp App tests & build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+      - name: Install swamp
+        run: |
+          curl -fsSL https://swamp.club/install.sh | sh -s -- -d "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
       - working-directory: extensions/apps/axon-dashboard
         run: |
           bun install --frozen-lockfile
+          swamp app build .
           bun test
           bunx tsc --noEmit
-          bun run build
 
   integration:
     name: Docker integration tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
