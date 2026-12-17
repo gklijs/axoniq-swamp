@@ -7,14 +7,32 @@ on:
 
 jobs:
   unit:
-    name: Unit tests
+    name: Unit tests & checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - run: deno test --allow-all extensions/
+      - run: deno fmt --check extensions/models/ extensions/reports/ extensions/webhooks/ integration/
+      - run: deno task lint
+      - run: deno task check
+      - run: deno task test
+
+  app:
+    name: Swamp App tests & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - working-directory: extensions/apps/axon-dashboard
+        run: |
+          bun install --frozen-lockfile
+          bun test
+          bunx tsc --noEmit
+          bun run build
 
   integration:
     name: Docker integration tests

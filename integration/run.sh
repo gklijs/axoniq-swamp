@@ -24,8 +24,8 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "${1:-}" != "--no-compose" ]]; then
-  docker compose up --detach --wait
   started_compose=1
+  docker compose up --build --detach --wait
 fi
 
 export AXON_BASE_URL="${AXON_BASE_URL:-http://localhost:${AXON_HTTP_PORT:-18024}}"

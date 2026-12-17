@@ -40,6 +40,7 @@ function context(overrides: Record<string, unknown> = {}) {
         context: "default",
         payloadType: "JsonNode",
         timeoutMs: 1000,
+        maxRetries: 0,
         ...overrides,
       },
       logger: { info() {} },
@@ -53,10 +54,24 @@ function context(overrides: Record<string, unknown> = {}) {
 }
 
 function decode(data: string): unknown {
-  return JSON.parse(atob(data));
+  const binary = atob(data);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 const realFetch = globalThis.fetch;
+
+Deno.test("send_command schema requires routingKey and send_query omits command-only fields", () => {
+  const missingKey = model.methods.send_command.arguments.safeParse({
+    name: "cmd",
+    payload: {},
+  });
+  assertEquals(missingKey.success, false);
+
+  const queryKeys = Object.keys(model.methods.send_query.arguments.shape);
+  assertEquals(queryKeys.includes("routingKey"), false);
+  assertEquals(queryKeys.includes("priority"), false);
+});
 
 Deno.test("send_command posts the integration command shape and base64 payload", async () => {
   const calls = mockFetch([{
@@ -91,14 +106,49 @@ Deno.test("send_command posts the integration command shape and base64 payload",
   assertEquals(written[0].name, "command.com.example.CreateOrder");
 });
 
-Deno.test("send_command requires a routing key before touching the network", async () => {
+Deno.test("send_command honours per-call context and payloadType overrides", async () => {
+  const calls = mockFetch([{ status: 200, body: "{}" }]);
+  const { ctx } = context();
+  try {
+    await model.methods.send_command.execute({
+      name: "com.example.CreateOrder",
+      payload: { note: "café ☕" },
+      routingKey: "o1",
+      context: "tenant-b",
+      payloadType: "com.example.CreateOrder",
+      priority: 5,
+      messageId: "msg-42",
+    }, ctx);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assertEquals(
+    calls[0].url,
+    "http://localhost:8024/v2/commands?context=tenant-b",
+  );
+  const body = JSON.parse(String(calls[0].body));
+  assertEquals(body.payload.type, "com.example.CreateOrder");
+  assertEquals(body.priority, 5);
+  assertEquals(body.messageIdentifier, "msg-42");
+  assertEquals(decode(body.payload.data), { note: "café ☕" });
+});
+
+Deno.test("send_command requires a non-empty routing key before touching the network", async () => {
   const calls = mockFetch([]);
   const { ctx, written } = context();
-  await assertRejects(
-    () => model.methods.send_command.execute({ name: "cmd", payload: {} }, ctx),
-    Error,
-    "routingKey is required",
-  );
+  try {
+    await assertRejects(
+      () =>
+        model.methods.send_command.execute(
+          { name: "cmd", payload: {}, routingKey: "   " },
+          ctx,
+        ),
+      Error,
+      "routingKey is required",
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
   assertEquals(calls.length, 0);
   assertEquals(written.length, 0);
 });
@@ -122,6 +172,25 @@ Deno.test("send_query posts numberOfResults and records a query result", async (
   const body = JSON.parse(String(calls[0].body));
   assertEquals(body.numberOfResults, 3);
   assertEquals(written[0].name, "query.com.example.FindOrder");
+});
+
+Deno.test("send_query throws without writing a resource on API failure", async () => {
+  mockFetch([{ status: 500, body: "NO_HANDLER_FOR_QUERY" }]);
+  const { ctx, written } = context();
+  try {
+    await assertRejects(
+      () =>
+        model.methods.send_query.execute({
+          name: "com.example.UnknownQuery",
+          payload: {},
+        }, ctx),
+      Error,
+      "NO_HANDLER_FOR_QUERY",
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assertEquals(written.length, 0);
 });
 
 Deno.test("publish_event posts an array with raw payloads for the integration API", async () => {
@@ -152,23 +221,54 @@ Deno.test("publish_event posts an array with raw payloads for the integration AP
   assertEquals(written[0].name, "events.o1");
 });
 
-Deno.test("read_aggregate scopes by context and minSequence", async () => {
+Deno.test("read_aggregate scopes by context and minSequence and sanitizes instance names", async () => {
   const calls = mockFetch([{ status: 200, body: "[]" }]);
   const { ctx, written } = context();
   try {
     await model.methods.read_aggregate.execute({
-      aggregateId: "o1",
+      aggregateId: "order:1|a",
       minSequence: 4,
+      context: "tenant-a",
     }, ctx);
   } finally {
     globalThis.fetch = realFetch;
   }
   assertEquals(
     calls[0].url,
-    "http://localhost:8024/v2/aggregates/o1/events?context=default&minSequence=4",
+    "http://localhost:8024/v2/aggregates/order%3A1%7Ca/events?context=tenant-a&minSequence=4",
   );
   assertEquals(written[0].spec, "aggregate_events");
-  assertEquals(written[0].name, "o1");
+  assertEquals(written[0].name, "order_1_a");
+});
+
+Deno.test("read_aggregate and read_snapshots reject path-traversal aggregateIds", async () => {
+  const calls = mockFetch([{ status: 200, body: "[]" }]);
+  const { ctx } = context();
+  try {
+    assertEquals(
+      model.methods.read_aggregate.arguments.safeParse({ aggregateId: ".." })
+        .success,
+      false,
+    );
+    assertEquals(
+      model.methods.read_snapshots.arguments.safeParse({ aggregateId: "a/b" })
+        .success,
+      false,
+    );
+    await assertRejects(
+      () => model.methods.read_aggregate.execute({ aggregateId: ".." }, ctx),
+      Error,
+      "Invalid aggregateId path segment",
+    );
+    await assertRejects(
+      () => model.methods.read_snapshots.execute({ aggregateId: "a/b" }, ctx),
+      Error,
+      "Invalid aggregateId path segment",
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assertEquals(calls.length, 0);
 });
 
 Deno.test("read_snapshots hits the snapshots route", async () => {
@@ -200,4 +300,52 @@ Deno.test("string payloads are base64 encoded as their raw value", async () => {
   }
   const body = JSON.parse(String(calls[0].body));
   assertEquals(atob(body.payload.data), "hello");
+});
+
+Deno.test("responses automatically decode base64 UTF-8 JSON and text payloads", async () => {
+  const utf8Json = btoa(
+    Array.from(
+      new TextEncoder().encode(JSON.stringify({ greeting: "héllo 🚀" })),
+      (b) => String.fromCharCode(b),
+    ).join(""),
+  );
+  const plainText = btoa("plain-response");
+  mockFetch([
+    { status: 200, body: JSON.stringify({ payload: utf8Json }) },
+    { status: 200, body: JSON.stringify({ payload: plainText }) },
+    {
+      status: 200,
+      body: JSON.stringify([
+        { sequenceNumber: 0, payload: utf8Json },
+        { sequenceNumber: 1, payload: plainText },
+      ]),
+    },
+    {
+      status: 200,
+      body: JSON.stringify([{ sequenceNumber: 5, payload: utf8Json }]),
+    },
+  ]);
+  const { ctx, written } = context();
+  try {
+    await model.methods.send_command.execute({
+      name: "cmd",
+      payload: { a: 1 },
+      routingKey: "rk",
+    }, ctx);
+    await model.methods.send_query.execute({
+      name: "qry",
+      payload: { q: 1 },
+    }, ctx);
+    await model.methods.read_aggregate.execute({ aggregateId: "o1" }, ctx);
+    await model.methods.read_snapshots.execute({ aggregateId: "o1" }, ctx);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assertEquals(written[0].data.decodedPayload, { greeting: "héllo 🚀" });
+  assertEquals(written[1].data.decodedPayload, "plain-response");
+  assertEquals(written[2].data.decodedPayloads, [
+    { greeting: "héllo 🚀" },
+    "plain-response",
+  ]);
+  assertEquals(written[3].data.decodedPayloads, [{ greeting: "héllo 🚀" }]);
 });

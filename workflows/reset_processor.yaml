@@ -1,15 +1,21 @@
 id: 00000000-0000-4000-8000-000000000001
 name: "@gklijs/reset-processor"
 description: >-
-  Pause a streaming event processor, wait for an operator to reset the tokens,
-  then start it again. The token reset itself runs inside the Axon Framework app
-  or via the Axon Server Connector; this workflow brackets it with the
-  pause/start API calls so all instances stop before the reset and resume after.
-  The manual approval step is the gate: approve it only once the reset is done.
+  Pause a streaming event processor, confirm all segments have drained, wait
+  for an operator to reset the tokens, then start it again and verify it is
+  running. The token reset itself runs inside the Axon Framework app or via the
+  Axon Server Connector; this workflow brackets it with pause/wait/start/wait
+  checks. Approve only once the reset is done; rejecting leaves the processor
+  paused.
 inputs:
   type: object
   additionalProperties: false
   properties:
+    behavior:
+      type: string
+      minLength: 1
+      default: axon-server
+      description: Name of the @gklijs/axoniq/axon-server behavior definition.
     component:
       type: string
       minLength: 1
@@ -25,30 +31,51 @@ inputs:
       description: Axon Server context holding the processor.
     tokenStoreIdentifier:
       type: string
-      description: Token store identifier; defaults to the processor name.
-    approvalTimeoutSeconds:
+      default: ""
+      description: Token store identifier; defaults to the processor name when empty.
+    waitTimeoutMs:
       type: integer
-      minimum: 60
-      default: 3600
-      description: How long to wait for the operator to finish the token reset.
+      minimum: 1000
+      maximum: 600000
+      default: 30000
+      description: Maximum time in milliseconds to wait for pause/start transitions.
   required: [component, processor]
 tags: {}
 jobs:
   - name: reset
-    description: Pause, gate on the token reset, then start
+    description: Pause, confirm paused, gate on the token reset, start, confirm running
     steps:
       - name: pause
         description: Pause the processor on all instances
         task:
           type: model_method
-          modelIdOrName: axon-server
+          modelIdOrName: ${{ inputs.behavior }}
           methodName: pause_processor
           inputs:
             component: ${{ inputs.component }}
             processor: ${{ inputs.processor }}
             context: ${{ inputs.context }}
-            tokenStoreIdentifier: ${{ inputs.tokenStoreIdentifier }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
         dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: wait-paused
+        description: Wait until all processor segments have stopped before prompting
+        dependsOn:
+          - step: pause
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: wait_processor_state
+          inputs:
+            component: ${{ inputs.component }}
+            processor: ${{ inputs.processor }}
+            context: ${{ inputs.context }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+            state: paused
+            timeoutMs: ${{ inputs.waitTimeoutMs }}
         weight: 0
         allowFailure: false
       - name: await-token-reset
@@ -56,16 +83,16 @@ jobs:
           Perform the token reset in the application, then approve this step to
           start the processor again. Rejecting leaves the processor paused.
         dependsOn:
-          - step: pause
+          - step: wait-paused
             condition:
               type: succeeded
         task:
           type: manual_approval
           prompt: >-
-            Reset the tokens for ${{ inputs.component }}.${{ inputs.processor }}
-            in context "${{ inputs.context }}", then approve to start the
-            processor. Reject to leave it paused.
-          timeout: ${{ inputs.approvalTimeoutSeconds }}
+            Processor ${{ inputs.component }}.${{ inputs.processor }} is paused
+            in context "${{ inputs.context }}". Reset its tokens, then approve
+            to start the processor. Reject to leave it paused.
+          timeout: 3600
         weight: 0
         allowFailure: false
       - name: start
@@ -76,13 +103,32 @@ jobs:
               type: succeeded
         task:
           type: model_method
-          modelIdOrName: axon-server
+          modelIdOrName: ${{ inputs.behavior }}
           methodName: start_processor
           inputs:
             component: ${{ inputs.component }}
             processor: ${{ inputs.processor }}
             context: ${{ inputs.context }}
-            tokenStoreIdentifier: ${{ inputs.tokenStoreIdentifier }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+        weight: 0
+        allowFailure: false
+      - name: wait-running
+        description: Confirm the processor resumed with active segments
+        dependsOn:
+          - step: start
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: wait_processor_state
+          inputs:
+            component: ${{ inputs.component }}
+            processor: ${{ inputs.processor }}
+            context: ${{ inputs.context }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+            state: running
+            timeoutMs: ${{ inputs.waitTimeoutMs }}
         weight: 0
         allowFailure: false
     dependsOn: []

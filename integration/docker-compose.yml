@@ -27,3 +27,26 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+
+  worker:
+    build:
+      context: ./worker
+    container_name: axoniq-swamp-worker
+    depends_on:
+      axonserver:
+        condition: service_healthy
+    environment:
+      AXON_HOST: axonserver
+      AXON_GRPC_PORT: "8124"
+      AXON_CONTEXT: default
+    healthcheck:
+      test: [
+        "CMD",
+        "sh",
+        "-c",
+        "wget -qO- http://127.0.0.1:8080/health | grep -q ok",
+      ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s

@@ -1,0 +1,168 @@
+id: 00c08d63-1a25-4996-b59c-1b2a736fd419
+name: "@gklijs/rebalance-processor"
+description: >-
+  Safely rebalance a streaming event processor by snapshotting its current
+  segments, performing a split, merge, or move operation, and recording the
+  post-change processor and cluster state.
+inputs:
+  type: object
+  additionalProperties: false
+  properties:
+    behavior:
+      type: string
+      minLength: 1
+      default: axon-server
+      description: Name of the @gklijs/axoniq/axon-server behavior definition.
+    component:
+      type: string
+      minLength: 1
+      description: Component name owning the processor.
+    processor:
+      type: string
+      minLength: 1
+      description: Processor name.
+    operation:
+      type: string
+      enum: [split, merge, move]
+      description: Segment rebalancing operation to run.
+    context:
+      type: string
+      minLength: 1
+      default: default
+      description: Axon Server context holding the processor.
+    tokenStoreIdentifier:
+      type: string
+      default: ""
+      description: Token store identifier; defaults to the processor name when empty.
+    segment:
+      type: integer
+      minimum: 0
+      default: 0
+      description: Segment id to move (used only when operation is "move").
+    target:
+      type: string
+      default: ""
+      description: Target client instance id (required when operation is "move").
+  required: [component, processor, operation]
+tags: {}
+jobs:
+  - name: rebalance
+    description: Snapshot before, rebalance segment(s), then verify processor and cluster state
+    steps:
+      - name: snapshot-before
+        description: Record processor segment distribution before rebalancing
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: list_processors
+          inputs:
+            component: ${{ inputs.component }}
+            context: ${{ inputs.context }}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: split
+        description: Split a processor segment
+        guard: '${{ inputs.operation != "split" }}'
+        dependsOn:
+          - step: snapshot-before
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: split_segment
+          inputs:
+            component: ${{ inputs.component }}
+            processor: ${{ inputs.processor }}
+            context: ${{ inputs.context }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+        weight: 0
+        allowFailure: false
+      - name: merge
+        description: Merge a pair of processor segments
+        guard: '${{ inputs.operation != "merge" }}'
+        dependsOn:
+          - step: snapshot-before
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: merge_segment
+          inputs:
+            component: ${{ inputs.component }}
+            processor: ${{ inputs.processor }}
+            context: ${{ inputs.context }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+        weight: 0
+        allowFailure: false
+      - name: move
+        description: Move one segment to the target client instance
+        guard: '${{ inputs.operation != "move" }}'
+        dependsOn:
+          - step: snapshot-before
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: move_segment
+          inputs:
+            component: ${{ inputs.component }}
+            processor: ${{ inputs.processor }}
+            context: ${{ inputs.context }}
+            tokenStoreIdentifier: '${{ inputs.tokenStoreIdentifier != "" ? inputs.tokenStoreIdentifier : inputs.processor }}'
+            segment: ${{ inputs.segment }}
+            target: ${{ inputs.target }}
+        weight: 0
+        allowFailure: false
+      - name: snapshot-after
+        description: Record processor segment distribution after rebalancing
+        dependsOn:
+          - step: snapshot-before
+            condition:
+              type: succeeded
+          - step: split
+            condition:
+              type: or
+              conditions:
+                - type: succeeded
+                - type: skipped
+          - step: merge
+            condition:
+              type: or
+              conditions:
+                - type: succeeded
+                - type: skipped
+          - step: move
+            condition:
+              type: or
+              conditions:
+                - type: succeeded
+                - type: skipped
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: list_processors
+          inputs:
+            component: ${{ inputs.component }}
+            context: ${{ inputs.context }}
+        weight: 0
+        allowFailure: false
+      - name: cluster-status
+        description: Refresh cluster status so the cluster-health report is current
+        dependsOn:
+          - step: snapshot-after
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: cluster_status
+          inputs: {}
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

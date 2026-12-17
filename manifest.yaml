@@ -1,7 +1,7 @@
 manifestVersion: 1
 name: "@gklijs/axoniq"
-version: "2026.10.18.1"
-description: "Operate Axon Server (cluster/context/node status, processor pause/start, segment split/merge/move), dispatch commands and queries, publish events, read aggregate events/snapshots through the integration API, and query Axoniq Platform."
+version: "2026.12.17.1"
+description: "Operate Axon Server (cluster/context/node status, context create/delete, processor pause/start/wait/warnings/load-balance, segment split/merge/move, head tokens), dispatch commands/queries/events with automatic base64 decoding, query Axoniq Platform, receive alert webhooks, inspect health and operation-diff reports, and manage operations via the Axon Operations Swamp App."
 repository: "https://github.com/gklijs/axoniq-swamp"
 license: MIT
 models:
@@ -10,8 +10,17 @@ models:
   - console.ts
 workflows:
   - reset_processor.yaml
+  - rebalance_processor.yaml
+  - cluster_health_check.yaml
 reports:
   - cluster_health.ts
+  - operation_diff.ts
+webhooks:
+  - axoniq_alert.ts
+apps:
+  - axon-dashboard
+skills:
+  - axoniq-operations
 additionalFiles:
   - README.md
   - LICENSE
@@ -21,4 +30,4 @@ labels:
   - axoniq
   - event-sourcing
   - cqrs
-releaseNotes: "Initial release: Axon Server node/cluster/context status, processor pause/start, segment split/merge/move, integration-API commands/queries/events/aggregate reads, Axoniq Platform queries, reset workflow with a manual token-reset gate, cluster health report, unit tests and a Docker integration suite."
+releaseNotes: "Add interactive Axon Operations Swamp App dashboard, processor warnings/load-balancing/context lastTokens methods, event-lag reporting in cluster-health plus workflow-scope operation-diff report, automatic UTF-8 base64 payload decoding in http-bridge, Alertmanager/Axoniq webhook handler, transient-error retry with Retry-After backoff, context create/delete and wait_processor_state methods, pre-flight reachability checks, strict schemas, rebalance and cluster-health-check workflows, bundled axoniq-operations skill, and live worker-backed Docker integration tests."

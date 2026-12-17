@@ -1,0 +1,23 @@
+name: "@gklijs/axon-dashboard"
+title: "Axon Operations"
+entry: dist/index.html
+bridge: 1
+platform: "1.12"
+capabilities:
+  - data:read
+  - catalog:read
+  - runs:read
+run:
+  - "@gklijs/cluster-health-check"
+methods:
+  - type: "@gklijs/axoniq/axon-server"
+    methods:
+      - list_processors
+      - pause_processor
+      - start_processor
+      - split_segment
+      - merge_segment
+      - load_balance_processor
+  - type: "@gklijs/axoniq/console"
+    methods:
+      - dead_letters

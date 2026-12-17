@@ -32,6 +32,7 @@ function context(overrides: Record<string, unknown> = {}) {
         processorsPath: "/api/v1/processors",
         deadLettersPath: "/api/v1/dead-letters",
         timeoutMs: 1000,
+        maxRetries: 0,
         ...overrides,
       },
       logger: { info() {} },
@@ -45,6 +46,12 @@ function context(overrides: Record<string, unknown> = {}) {
 }
 
 const realFetch = globalThis.fetch;
+
+Deno.test("console marks all query methods as read or list", () => {
+  assertEquals(model.methods.list_workspaces.kind, "list");
+  assertEquals(model.methods.processor_overview.kind, "read");
+  assertEquals(model.methods.dead_letters.kind, "list");
+});
 
 Deno.test("list_workspaces reads the configured contexts path and writes the snapshot", async () => {
   const calls = mockFetch([{ status: 200, body: '{"workspaces":[]}' }]);
@@ -94,9 +101,9 @@ Deno.test("dead_letters forwards the processor filter and limit", async () => {
   assertEquals(written[0].name, "dead-letters");
 });
 
-Deno.test("a custom path prefix is honoured", async () => {
+Deno.test("a custom path prefix without a leading slash is normalized", async () => {
   const calls = mockFetch([{ status: 200, body: "[]" }]);
-  const { ctx } = context({ deadLettersPath: "/internal/v2/dlq" });
+  const { ctx } = context({ deadLettersPath: "internal/v2/dlq" });
   try {
     await model.methods.dead_letters.execute({ limit: 5 }, ctx);
   } finally {

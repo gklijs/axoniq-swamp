@@ -1,0 +1,114 @@
+id: f91df033-b427-4b73-b603-e3fac822b348
+name: "@gklijs/cluster-health-check"
+description: >-
+  Refresh Axon Server cluster, node, context, head-token, and processor-warning
+  snapshots to update the @gklijs/axoniq/cluster-health report, and optionally
+  check dead-letter queue entries through an @gklijs/axoniq/console behavior.
+inputs:
+  type: object
+  additionalProperties: false
+  properties:
+    behavior:
+      type: string
+      minLength: 1
+      default: axon-server
+      description: Name of the @gklijs/axoniq/axon-server behavior definition.
+    consoleBehavior:
+      type: string
+      default: ""
+      description: Optional @gklijs/axoniq/console behavior name to also query dead letters.
+    deadLetterProcessor:
+      type: string
+      default: ""
+      description: Optional processor name filter for dead-letter entries.
+    deadLetterLimit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      default: 50
+      description: Maximum dead-letter entries to fetch when consoleBehavior is set.
+  required: []
+tags: {}
+jobs:
+  - name: health-check
+    description: Collect cluster, node, context, token, warning, and optional dead-letter snapshots
+    steps:
+      - name: node-status
+        description: Fetch local Axon Server node status
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: node_status
+          inputs: {}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: list-contexts
+        description: Fetch registered Axon Server contexts
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: list_contexts
+          inputs: {}
+        dependsOn:
+          - step: node-status
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: last-tokens
+        description: Fetch latest event store head token per context
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: context_last_tokens
+          inputs: {}
+        dependsOn:
+          - step: list-contexts
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: processor-warnings
+        description: Fetch cluster-wide event processor warnings
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: processor_warnings
+          inputs: {}
+        dependsOn:
+          - step: last-tokens
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: cluster-status
+        description: Fetch cluster node connectivity and trigger the cluster-health report
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: cluster_status
+          inputs: {}
+        dependsOn:
+          - step: processor-warnings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: dead-letters
+        description: Fetch dead-letter queue entries from Axoniq Platform when configured
+        guard: '${{ inputs.consoleBehavior == "" }}'
+        dependsOn:
+          - step: cluster-status
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.consoleBehavior }}
+          methodName: dead_letters
+          inputs: '${{ inputs.deadLetterProcessor != "" ? {"limit": inputs.deadLetterLimit, "processor": inputs.deadLetterProcessor} : {"limit": inputs.deadLetterLimit} }}'
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

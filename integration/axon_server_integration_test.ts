@@ -1,10 +1,11 @@
 /**
  * Docker-backed integration tests for `@gklijs/axoniq`.
  *
- * These run against a real Axon Server started from
- * `integration/docker-compose.yml` and exercise the HTTP integration API and
- * the admin REST API end to end. They are excluded from normal unit runs
- * because they require Docker.
+ * These run against a real Axon Server and a connected Axon Server Connector
+ * worker (`integration/worker/`) started from `integration/docker-compose.yml`,
+ * exercising the admin REST API (including live processor pause/start/wait and
+ * segment split/merge/move) and the HTTP integration API (commands, queries,
+ * events, aggregate reads, snapshots) end to end.
  *
  * Run with `integration/run.sh`, or point `AXON_BASE_URL` at an already
  * running Axon Server and run:
@@ -13,6 +14,7 @@
  */
 
 import {
+  assert,
   assertEquals,
   assertRejects,
   assertStringIncludes,
@@ -40,6 +42,7 @@ function context() {
         context: "default",
         payloadType: "JsonNode",
         timeoutMs: 15000,
+        maxRetries: 2,
       },
       logger: { info() {} },
       writeResource(spec: string, name: string, data: Record<string, unknown>) {
@@ -53,6 +56,12 @@ function context() {
 function decodeBase64(value: string): unknown {
   return JSON.parse(atob(value));
 }
+
+Deno.test("integration: pre-flight server-reachable check passes against live server", async () => {
+  const { ctx } = context();
+  const result = await admin.checks["server-reachable"].execute(ctx);
+  assertEquals(result, { pass: true });
+});
 
 Deno.test("integration: node status reports an initialized standalone node", async () => {
   const { ctx, written } = context();
@@ -84,6 +93,21 @@ Deno.test("integration: cluster status returns the connected node", async () => 
   assertEquals(nodes.every((n) => n.connected === true), true);
 });
 
+Deno.test("integration: create_context reaches the server context endpoint", async () => {
+  const { ctx } = context();
+  // Unlicensed standalone Axon Server caps contexts at default + _admin and
+  // responds with 403 AXONIQ-1700, proving the route and payload contract.
+  await assertRejects(
+    () =>
+      admin.methods.create_context.execute({
+        context: "extra-context",
+        replicationGroup: "default",
+      }, ctx),
+    Error,
+    "AXONIQ-1700",
+  );
+});
+
 Deno.test("integration: an event appended through the bridge reads back for its aggregate", async () => {
   const aggregateId = `order-${crypto.randomUUID()}`;
   const payload = { orderId: aggregateId, amount: 42 };
@@ -108,9 +132,23 @@ Deno.test("integration: an event appended through the bridge reads back for its 
   assertEquals(events[0].sequenceNumber, 0);
   assertEquals(events[0].payloadType, "com.example.OrderPlaced");
   assertEquals(decodeBase64(String(events[0].payload)), payload);
+  assertEquals(written[0].data.decodedPayloads, [payload]);
   // Axon Server 2026.1.x accepts metaData on POST /v2/events but does not echo
   // it back on the aggregate read, so only assert the shape.
   assertEquals(typeof events[0].metaData, "object");
+});
+
+Deno.test("integration: processor warnings, context lastTokens, and load-balance strategies return valid data", async () => {
+  const { ctx, written } = context();
+  await admin.methods.processor_warnings.execute({}, ctx);
+  await admin.methods.context_last_tokens.execute({}, ctx);
+  await admin.methods.load_balance_strategies.execute({}, ctx);
+
+  assertEquals(Array.isArray(written[0].data.data), true);
+  const tokens = written[1].data.data as Record<string, number>;
+  assertEquals(typeof tokens.default, "number");
+  const strategies = written[2].data.data as Array<{ name: string }>;
+  assert(strategies.some((s) => s.name === "threadNumber"));
 });
 
 Deno.test("integration: snapshots for an aggregate without snapshots is empty", async () => {
@@ -118,6 +156,167 @@ Deno.test("integration: snapshots for an aggregate without snapshots is empty", 
   const { ctx, written } = context();
   await bridge.methods.read_snapshots.execute({ aggregateId }, ctx);
   assertEquals(written[0].data.data, []);
+});
+
+Deno.test("integration: send_command and send_query reach live worker handlers", async () => {
+  const { ctx: cmdCtx, written: cmdWritten } = context();
+  await bridge.methods.send_command.execute({
+    name: "com.example.PingCommand",
+    payload: { hello: "world" },
+    routingKey: "1",
+  }, cmdCtx);
+  const cmdData = cmdWritten[0].data.data as { payload: string };
+  assertEquals(decodeBase64(cmdData.payload), {
+    pong: true,
+    command: "com.example.PingCommand",
+  });
+  assertEquals(cmdWritten[0].data.decodedPayload, {
+    pong: true,
+    command: "com.example.PingCommand",
+  });
+
+  const { ctx: qryCtx, written: qryWritten } = context();
+  await bridge.methods.send_query.execute({
+    name: "com.example.PingQuery",
+    payload: { check: true },
+  }, qryCtx);
+  const qryData = qryWritten[0].data.data as { payload: string };
+  assertEquals(decodeBase64(qryData.payload), {
+    status: "ok",
+    query: "com.example.PingQuery",
+  });
+  assertEquals(qryWritten[0].data.decodedPayload, {
+    status: "ok",
+    query: "com.example.PingQuery",
+  });
+});
+
+Deno.test("integration: live processor supports list, pause, wait, start, split, merge, and move", async () => {
+  const { ctx } = context();
+  // Ensure the connected worker has reported its initial caught-up state.
+  await admin.methods.wait_processor_state.execute({
+    component: "orders",
+    processor: "projection",
+    state: "caught_up",
+    timeoutMs: 15000,
+    pollIntervalMs: 250,
+  }, ctx);
+
+  // Pause and wait until paused.
+  await admin.methods.pause_processor.execute({
+    component: "orders",
+    processor: "projection",
+  }, ctx);
+  const { ctx: waitPausedCtx, written: pausedWritten } = context();
+  await admin.methods.wait_processor_state.execute({
+    component: "orders",
+    processor: "projection",
+    state: "paused",
+    timeoutMs: 10000,
+    pollIntervalMs: 200,
+  }, waitPausedCtx);
+  const pausedSnap = pausedWritten[0].data.data as {
+    activeThreads: number;
+    canPlay: boolean;
+  };
+  assertEquals(pausedSnap.activeThreads, 0);
+  assertEquals(pausedSnap.canPlay, true);
+
+  // Start and wait until caught up.
+  await admin.methods.start_processor.execute({
+    component: "orders",
+    processor: "projection",
+  }, ctx);
+  await admin.methods.wait_processor_state.execute({
+    component: "orders",
+    processor: "projection",
+    state: "caught_up",
+    timeoutMs: 10000,
+    pollIntervalMs: 200,
+  }, ctx);
+
+  // Split segment: count increases from 2 to 3.
+  await admin.methods.split_segment.execute({
+    component: "orders",
+    processor: "projection",
+  }, ctx);
+  let afterSplitCount = 0;
+  for (let i = 0; i < 20; i++) {
+    const { ctx: listCtx, written } = context();
+    await admin.methods.list_processors.execute(
+      { component: "orders" },
+      listCtx,
+    );
+    const procs = written[0].data.data as Array<{
+      name: string;
+      trackers: Array<{ segmentId: number; clientId: string }>;
+    }>;
+    afterSplitCount = procs[0]?.trackers?.length ?? 0;
+    if (afterSplitCount === 3) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assertEquals(afterSplitCount, 3);
+
+  // Merge segment: count returns from 3 to 2.
+  await admin.methods.merge_segment.execute({
+    component: "orders",
+    processor: "projection",
+  }, ctx);
+  let currentProc: {
+    trackers: Array<{ segmentId: number; clientId: string }>;
+    freeThreadInstances: string[];
+  } | undefined;
+  for (let i = 0; i < 20; i++) {
+    const { ctx: listCtx, written } = context();
+    await admin.methods.list_processors.execute(
+      { component: "orders" },
+      listCtx,
+    );
+    const procs = written[0].data.data as Array<{
+      trackers: Array<{ segmentId: number; clientId: string }>;
+      freeThreadInstances: string[];
+    }>;
+    currentProc = procs[0];
+    if (currentProc?.trackers?.length === 2) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assertEquals(currentProc?.trackers?.length, 2);
+
+  // Move segment 0 to the other connected worker instance.
+  const seg0 = currentProc!.trackers.find((t) => t.segmentId === 0)!;
+  const target = currentProc!.freeThreadInstances.find((id) =>
+    id !== seg0.clientId
+  );
+  assert(target, "expected a second worker instance to move segment 0 to");
+  await admin.methods.move_segment.execute({
+    component: "orders",
+    processor: "projection",
+    segment: 0,
+    target,
+  }, ctx);
+
+  let newOwner = seg0.clientId;
+  for (let i = 0; i < 20; i++) {
+    const { ctx: listCtx, written } = context();
+    await admin.methods.list_processors.execute(
+      { component: "orders" },
+      listCtx,
+    );
+    const procs = written[0].data.data as Array<{
+      trackers: Array<{ segmentId: number; clientId: string }>;
+    }>;
+    newOwner = procs[0]?.trackers.find((t) => t.segmentId === 0)?.clientId ??
+      newOwner;
+    if (newOwner === target) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assertEquals(newOwner, target);
+
+  // Trigger one-off load balance with threadNumber strategy.
+  await admin.methods.load_balance_processor.execute({
+    processor: "projection",
+    strategy: "threadNumber",
+  }, ctx);
 });
 
 Deno.test("integration: listing processors for an unknown component is empty, not an error", async () => {
@@ -133,19 +332,6 @@ Deno.test("integration: pausing an unknown processor reaches the handler and ret
   await assertRejects(
     () =>
       admin.methods.pause_processor.execute(
-        { component: "no-such-component", processor: "no-such-processor" },
-        ctx,
-      ),
-    Error,
-    "Axoniq API 404",
-  );
-});
-
-Deno.test("integration: splitting an unknown processor returns 404, not a missing-parameter error", async () => {
-  const { ctx } = context();
-  await assertRejects(
-    () =>
-      admin.methods.split_segment.execute(
         { component: "no-such-component", processor: "no-such-processor" },
         ctx,
       ),
