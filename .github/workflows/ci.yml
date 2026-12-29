@@ -22,16 +22,36 @@ jobs:
   app:
     name: Swamp App tests & build
     runs-on: ubuntu-latest
+    # Every swamp command needs a swamp-club.com account, and the app's tests
+    # and type check need the SDK `swamp app build` provides, so this job is
+    # skipped without the secrets, for example on pull requests from forks
+    # and from Dependabot.
+    env:
+      SWAMP_API_KEY: ${{ secrets.SWAMP_API_KEY }}
+      SWAMP_SIGNIN_TOKEN: ${{ secrets.SWAMP_SIGNIN_TOKEN }}
     steps:
+      - name: Check for swamp credentials
+        id: swamp
+        run: |
+          if [ -z "$SWAMP_API_KEY" ] || [ -z "$SWAMP_SIGNIN_TOKEN" ]; then
+            echo "::warning::Swamp App tests & build skipped: set SWAMP_API_KEY and SWAMP_SIGNIN_TOKEN."
+            echo "account=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "account=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
+        if: steps.swamp.outputs.account == 'true'
       - uses: oven-sh/setup-bun@v2
+        if: steps.swamp.outputs.account == 'true'
         with:
           bun-version: 1.4.3
       - name: Install swamp
+        if: steps.swamp.outputs.account == 'true'
         run: |
           curl -fsSL https://swamp.club/install.sh | sh -s -- -d "$HOME/bin"
           echo "$HOME/bin" >> "$GITHUB_PATH"
-      - working-directory: extensions/apps/axon-dashboard
+      - if: steps.swamp.outputs.account == 'true'
+        working-directory: extensions/apps/axon-dashboard
         run: |
           bun install --frozen-lockfile
           swamp app build .
